@@ -276,6 +276,16 @@ Panel {
             [root.cliPath, "run", String(name)])
     }
 
+    /*
+     * A command can run with no terminal at all: the CLI starts an AppImage
+     * on its own because the application draws its own window. Such a row says
+     * so with a window glyph and a disabled button, since there is nothing for
+     * a power button to close.
+     */
+    function detached(entry) {
+        return entry !== undefined && entry !== null && entry.detached === true
+    }
+
     function applyCloseLocally(name, close) {
         if (!root.loaded || !root.loaded.commands) return
         var next = JSON.parse(JSON.stringify(root.loaded))
@@ -616,20 +626,39 @@ Panel {
                              * after this command; unselected means it stays
                              * open. It is a setting, so it writes through the
                              * CLI and does not launch anything.
+                             *
+                             * A row that runs without a terminal swaps the glyph
+                             * for a window and disables the button, because there
+                             * is no setting left for a click to change. U+F2D0 is
+                             * fa-window-maximize, in the same Nerd Font range as
+                             * the power glyph.
+                             *
+                             * It is drawn untoggled: a filled button would read
+                             * as a switch that is on, and there is no switch
+                             * here. The window says what the row does.
                              */
                             Button {
                                 id: closeButton
+                                readonly property bool detached: root.detached(commandRow.modelData)
                                 anchors.right: parent.right
                                 anchors.top: parent.top
                                 anchors.bottom: parent.bottom
                                 width: root.closeColumnWidth
                                 bordered: true
-                                enabled: !actionProcess.running
+                                enabled: !actionProcess.running && !detached
+                                // Only a real close setting is drawn as on. A
+                                // row without a terminal is marked by its glyph.
                                 selected: commandRow.modelData.close === true
-                                text: "\uf011"
-                                tooltipText: commandRow.modelData.close === true
-                                    ? "Terminal closes after this command"
-                                    : "Terminal stays open after this command"
+                                // The fill is what makes an on button read as
+                                // on at a glance; selected alone only tints the
+                                // glyph.
+                                active: selected
+                                text: closeButton.detached ? "\uf2d0" : "\uf011"
+                                tooltipText: closeButton.detached
+                                    ? "AppImage: runs on its own, with no terminal"
+                                    : commandRow.modelData.close === true
+                                        ? "Terminal closes after this command"
+                                        : "Terminal stays open after this command"
                                 onClicked: root.toggleClose(commandRow.modelData)
                             }
                         }
@@ -659,7 +688,8 @@ Panel {
                         width: parent.width
                         visible: root.commands.length > 0 && !root.statusIsError
                         text: "Click a command, or use the arrow keys and Enter. "
-                            + "The power button closes the terminal after a command."
+                            + "The power button closes the terminal after a command; "
+                            + "a window icon marks an AppImage, which opens no terminal."
                         textFormat: Text.PlainText
                         color: Util.alpha(Color.foreground, 0.7)
                         font.family: Style.font.family

@@ -150,6 +150,23 @@ session. With it unselected, the terminal stays open. The choice is stored in
 `settings.json` and applies to the next run. A terminal profile configured to
 always keep the window open can still keep it after the shell exits.
 
+An AppImage needs none of that. A command that starts one opens no terminal at
+all: the application draws its own window, so there is nothing for a terminal to
+show, and a terminal started for it would only sit beside it in a square of the
+tile until you quit the application. The CLI starts the AppImage as a detached
+process and returns, so clicking the row gives you the application and nothing
+else.
+
+Such a row shows a window icon where the other rows have a power button, and the
+button is disabled, because there is no terminal left for a click to close. It is
+drawn untoggled for the same reason: there is no switch to be on. An AppImage that
+was downloaded without the execute bit is made executable and started, instead of
+opening a terminal to report a permission error.
+
+```sh
+Unsloth: ~/Apps/Unsloth-Desktop-Linux.AppImage
+```
+
 ### Which terminal
 
 The CLI uses, in order:
