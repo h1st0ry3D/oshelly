@@ -75,6 +75,17 @@ For commands you share between machines, put them in
 `~/.config/oshelly/oshelly.shared.conf` instead. The panel's **Shared** section reads
 that file alongside the Local section; each file has its own pencil button.
 
+Use `Group / Command` in a name to put related commands in a collapsible group:
+
+```sh
+Strata / Start Engine: /home/steam/share/strata/start-strata.sh
+Strata / Stop Engine: /home/steam/share/strata/stop-strata.sh
+```
+
+The panel shows the **Strata** header with **Start Engine** and **Stop Engine**
+inside it. Click the header to fold or unfold the group; the full names still
+identify the commands for `oshelly run` and `oshelly set close`.
+
 ### 3. The plugin
 
 It is not in the Omarchy marketplace yet. Clone it and link it in:

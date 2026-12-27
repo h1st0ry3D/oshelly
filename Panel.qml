@@ -13,7 +13,9 @@ import qs.Ui
  * That keeps one parser and one idea of what a name means, and it means this
  * file has no opinion about terminals or about the config syntax. The CLI
  * marks each command as local (oshelly.conf) or shared (oshelly.shared.conf), and
- * the panel draws them as two sections with their own edit pencil.
+ * the panel draws them as two sections with their own edit pencil. A command
+ * named "Group / Label" is drawn in a collapsible Group section under its
+ * Local or Shared section, with Label on the row.
  *
  * The CLI starts the terminal and returns. It does not run the command
  * itself, and this panel does not either, so an interactive script is just
@@ -147,6 +149,138 @@ Panel {
         return out
     }
 
+    // -- collapsible groups
+    /*
+     * A command name written as "Strata / Start Engine" belongs to the group
+     * "Strata" and draws as "Start Engine" inside it. The CLI splits the name
+     * and sends group and label, so the panel uses the same rule everywhere.
+     * The fallback keeps a group working with an older CLI that sent only the
+     * full name.
+     */
+    property var collapsedGroups: ({})
+
+    function splitName(name) {
+        var text = String(name === undefined || name === null ? "" : name).trim()
+        var at = text.indexOf("/")
+        if (at < 0) return { group: "", label: text }
+        var group = text.slice(0, at).trim()
+        var label = text.slice(at + 1).trim()
+        if (group === "" || label === "") return { group: "", label: text }
+        return { group: group, label: label }
+    }
+
+    function entryGroup(entry) {
+        if (entry && entry.group !== undefined && entry.group !== null)
+            return String(entry.group)
+        return root.splitName(entry ? entry.name : "").group
+    }
+
+    function entryLabel(entry) {
+        if (entry && entry.label !== undefined && entry.label !== null
+                && String(entry.label) !== "")
+            return String(entry.label)
+        return root.splitName(entry ? entry.name : "").label
+    }
+
+    function groupKey(section, group) {
+        return String(section) + "\u0000" + String(group)
+    }
+
+    function sectionRows(section, entries, collapsed) {
+        var blocks = []
+        for (var index = 0; index < entries.length; index++) {
+            var entry = entries[index]
+            var group = root.entryGroup(entry)
+            if (group === "") {
+                blocks.push({ kind: "command", entry: entry })
+                continue
+            }
+            var block = null
+            for (var blockIndex = 0; blockIndex < blocks.length; blockIndex++) {
+                if (blocks[blockIndex].kind === "group" && blocks[blockIndex].name === group) {
+                    block = blocks[blockIndex]
+                    break
+                }
+            }
+            if (block === null) {
+                block = {
+                    kind: "group",
+                    key: root.groupKey(section, group),
+                    name: group,
+                    commands: []
+                }
+                blocks.push(block)
+            }
+            block.commands.push(entry)
+        }
+
+        var rows = []
+        var counter = 0
+        for (var blockIndex = 0; blockIndex < blocks.length; blockIndex++) {
+            var item = blocks[blockIndex]
+            if (item.kind === "command") {
+                rows.push({
+                    kind: "command",
+                    key: "command-" + section + "-" + counter++,
+                    entry: item.entry,
+                    indented: false
+                })
+                continue
+            }
+            var folded = collapsed && collapsed[item.key] === true
+            rows.push({
+                kind: "group",
+                key: item.key,
+                name: item.name,
+                count: item.commands.length,
+                collapsed: folded
+            })
+            if (folded) continue
+            for (var commandIndex = 0; commandIndex < item.commands.length; commandIndex++) {
+                rows.push({
+                    kind: "command",
+                    key: "command-" + section + "-" + counter++,
+                    entry: item.commands[commandIndex],
+                    indented: true
+                })
+            }
+        }
+        return rows
+    }
+
+    readonly property var localRows: {
+        var collapsed = root.collapsedGroups
+        return root.sectionRows("local", root.localCommands, collapsed)
+    }
+    readonly property var sharedRows: {
+        var collapsed = root.collapsedGroups
+        return root.sectionRows("shared", root.sharedCommands, collapsed)
+    }
+
+    // The arrow keys walk only what is on screen, so a collapsed group is
+    // skipped until its header is opened.
+    readonly property var visibleCommands: {
+        var rows = root.localRows.concat(root.sharedRows)
+        var out = []
+        for (var index = 0; index < rows.length; index++) {
+            if (rows[index].kind === "command") out.push(rows[index].entry)
+        }
+        return out
+    }
+
+    onVisibleCommandsChanged: {
+        if (root.cursor >= root.visibleCommands.length)
+            root.cursor = Math.max(0, root.visibleCommands.length - 1)
+    }
+
+    function toggleGroup(key) {
+        var next = {}
+        for (var existing in root.collapsedGroups)
+            next[existing] = root.collapsedGroups[existing]
+        next[key] = !next[key]
+        root.collapsedGroups = next
+    }
+
     readonly property string configPath: root.loaded && root.loaded.path
         ? root.loaded.path : "~/.config/oshelly/oshelly.conf"
     readonly property string sharedConfigPath: root.loaded && root.loaded.sharedPath
@@ -259,8 +393,8 @@ Panel {
                 root.statusDetail = ""
                 root.statusText = "Run a command"
             }
-            if (root.cursor >= root.commands.length)
-                root.cursor = Math.max(0, root.commands.length - 1)
+            if (root.cursor >= root.visibleCommands.length)
+                root.cursor = Math.max(0, root.visibleCommands.length - 1)
         }
     }
 
@@ -430,93 +564,116 @@ Panel {
         }
     }
 
-    // -- one row, shared by the Local and Shared sections
+    // -- one row: a command, or a collapsible group header
     Component {
-        id: commandRowDelegate
+        id: sectionRowDelegate
         Item {
-            id: commandRow
+            id: rowRoot
             required property var modelData
+            readonly property bool isGroup: rowRoot.modelData.kind === "group"
+            readonly property var entry: rowRoot.isGroup
+                ? ({ name: "", command: "", close: false, detached: false })
+                : rowRoot.modelData.entry
 
             width: parent.width
-            height: Style.space(34)
+            height: rowRoot.isGroup ? Style.space(30) : Style.space(34)
 
-            Button {
-                id: commandButton
+            Item {
+                id: commandContent
+                visible: !rowRoot.isGroup
                 anchors.left: parent.left
-                anchors.right: closeButton.left
-                anchors.rightMargin: root.columnGap
+                anchors.right: parent.right
+                anchors.leftMargin: rowRoot.modelData.indented === true ? Style.space(12) : 0
                 anchors.top: parent.top
                 anchors.bottom: parent.bottom
-                bordered: true
-                enabled: !actionProcess.running
-                // A click is the ordinary use; the cursor is
-                // what makes the same row reachable by arrow
-                // keys once the panel has focus.
-                selected: root.isCursorOn(commandRow.modelData.name)
-                text: commandRow.modelData.name
-                tooltipText: root.commandHint(commandRow.modelData.command)
-                onClicked: root.launch(commandRow.modelData.name)
+
+                Button {
+                    id: commandButton
+                    anchors.left: parent.left
+                    anchors.right: closeButton.left
+                    anchors.rightMargin: root.columnGap
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    bordered: true
+                    enabled: !actionProcess.running
+                    // A click is the ordinary use; the cursor is what makes the
+                    // same row reachable by arrow keys once the panel has focus.
+                    selected: root.isCursorOn(rowRoot.entry.name)
+                    text: root.entryLabel(rowRoot.entry)
+                    tooltipText: root.commandHint(rowRoot.entry.command)
+                    onClicked: root.launch(rowRoot.entry.name)
+                }
+
+                /*
+                 * The power button is the per-command close setting. Selected
+                 * means the terminal closes after this command; unselected
+                 * means it stays open. It is a setting, so it writes through
+                 * the CLI and does not launch anything.
+                 *
+                 * A row that runs without a terminal swaps the glyph for a
+                 * window and disables the button, because there is no setting
+                 * left for a click to change. U+F2D0 is fa-window-maximize, in
+                 * the same Nerd Font range as the power glyph.
+                 */
+                Button {
+                    id: closeButton
+                    readonly property bool detached: root.detached(rowRoot.entry)
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    width: root.closeColumnWidth
+                    bordered: true
+                    enabled: !actionProcess.running && !detached
+                    selected: rowRoot.entry.close === true
+                    active: selected
+                    text: closeButton.detached ? "\uf2d0" : "\uf011"
+                    tooltipText: closeButton.detached
+                        ? "AppImage: runs on its own, with no terminal"
+                        : rowRoot.entry.close === true
+                            ? "Terminal closes after this command"
+                            : "Terminal stays open after this command"
+                    onClicked: root.toggleClose(rowRoot.entry)
+                }
             }
 
-            /*
-             * The power button is the per-command close
-             * setting. Selected means the terminal closes
-             * after this command; unselected means it stays
-             * open. It is a setting, so it writes through the
-             * CLI and does not launch anything.
-             *
-             * A row that runs without a terminal swaps the glyph
-             * for a window and disables the button, because there
-             * is no setting left for a click to change. U+F2D0 is
-             * fa-window-maximize, in the same Nerd Font range as
-             * the power glyph.
-             *
-             * It is drawn untoggled: a filled button would read
-             * as a switch that is on, and there is no switch
-             * here. The window says what the row does.
-             */
             Button {
-                id: closeButton
-                readonly property bool detached: root.detached(commandRow.modelData)
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.bottom: parent.bottom
-                width: root.closeColumnWidth
-                bordered: true
-                enabled: !actionProcess.running && !detached
-                // Only a real close setting is drawn as on. A
-                // row without a terminal is marked by its glyph.
-                selected: commandRow.modelData.close === true
-                // The fill is what makes an on button read as
-                // on at a glance; selected alone only tints the
-                // glyph.
-                active: selected
-                text: closeButton.detached ? "\uf2d0" : "\uf011"
-                tooltipText: closeButton.detached
-                    ? "AppImage: runs on its own, with no terminal"
-                    : commandRow.modelData.close === true
-                        ? "Terminal closes after this command"
-                        : "Terminal stays open after this command"
-                onClicked: root.toggleClose(commandRow.modelData)
+                id: groupButton
+                visible: rowRoot.isGroup
+                anchors.fill: parent
+                bordered: false
+                leftAlign: true
+                fontSize: Style.font.bodySmall
+                // U+F054 is fa-chevron-right, U+F078 is fa-chevron-down.
+                iconText: !rowRoot.isGroup ? ""
+                    : (rowRoot.modelData.collapsed === true ? "\uf054" : "\uf078")
+                text: rowRoot.isGroup ? String(rowRoot.modelData.name) : ""
+                tooltipText: !rowRoot.isGroup ? ""
+                    : (rowRoot.modelData.collapsed === true ? "Expand " : "Collapse ")
+                        + root.plain(rowRoot.modelData.name, 40)
+                        + " (" + rowRoot.modelData.count
+                        + (rowRoot.modelData.count === 1 ? " command)" : " commands)")
+                onClicked: {
+                    if (rowRoot.isGroup) root.toggleGroup(rowRoot.modelData.key)
+                }
             }
         }
     }
 
     // -- keyboard
     function moveCursor(dy) {
-        if (root.commands.length === 0) return
-        root.cursor = (root.cursor + dy + root.commands.length) % root.commands.length
+        if (root.visibleCommands.length === 0) return
+        root.cursor = (root.cursor + dy + root.visibleCommands.length) % root.visibleCommands.length
     }
 
     function isCursorOn(name) {
-        if (root.cursor < 0 || root.cursor >= root.commands.length) return false
-        return root.commands[root.cursor].name === name
+        if (root.cursor < 0 || root.cursor >= root.visibleCommands.length) return false
+        return root.visibleCommands[root.cursor].name === name
     }
 
     function activateCursor() {
-        if (root.commands.length === 0) return
-        if (root.cursor < 0 || root.cursor >= root.commands.length) return
-        root.launch(root.commands[root.cursor].name)
+        if (root.visibleCommands.length === 0) return
+        if (root.cursor < 0 || root.cursor >= root.visibleCommands.length) return
+        root.launch(root.visibleCommands[root.cursor].name)
     }
 
     // -- untrusted text
@@ -725,8 +882,8 @@ Panel {
                         }
 
                         Repeater {
-                            model: root.localCommands
-                            delegate: commandRowDelegate
+                            model: root.localRows
+                            delegate: sectionRowDelegate
                         }
 
                         /*
@@ -787,8 +944,8 @@ Panel {
                         }
 
                         Repeater {
-                            model: root.sharedCommands
-                            delegate: commandRowDelegate
+                            model: root.sharedRows
+                            delegate: sectionRowDelegate
                         }
 
                         Text {
@@ -809,6 +966,7 @@ Panel {
                         width: parent.width
                         visible: root.commands.length > 0 && !root.statusIsError
                         text: "Click a command, or use the arrow keys and Enter. "
+                            + "Click a group header to fold or unfold its commands. "
                             + "The power button closes the terminal after a command; "
                             + "a window icon marks an AppImage, which opens no terminal."
                         textFormat: Text.PlainText
