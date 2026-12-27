@@ -347,6 +347,18 @@ Panel {
     // with the arrow keys is a list that only works with a mouse.
     property int cursor: 0
 
+    // Index into pinnedCommands to launch right after a global summon, or -1
+    // when none is pending. Set by open() from omarchy-shell keybindings.
+    property int pendingLaunchPinned: -1
+
+    // Commands finished loading; if a global summon asked to launch a pinned
+    // entry but the list wasn't ready yet, do it now.
+    onLoadedReadyChanged: {
+        if (root.opened && root.pendingLaunchPinned >= 0) {
+            root.doPendingLaunch()
+        }
+    }
+
     /*
      * An oversized reply is cut off rather than collected whole. The CLI
      * prints a list of names, so this is a backstop, not a budget to fill.
@@ -385,6 +397,41 @@ Panel {
             pinnedOrderProcess.buffer = ""
             pinnedOrderProcess.failure = ""
             pinnedOrderProcess.running = true
+        }
+    }
+
+    // Called by the shell when the panel is summoned globally, e.g.
+    //   omarchy-shell shell toggle h1st0ry3d.oshelly '{"launchPinned":0}'
+    // Stores which pinned entry to launch once the panel is open, then shows
+    // the panel (overriding Panel.open which normally just calls show()).
+    function open(payloadJson) {
+        var payload = {}
+        if (payloadJson) {
+            try { payload = JSON.parse(String(payloadJson)) } catch (e) {}
+        }
+        if (typeof payload.launchPinned === "number") {
+            pendingLaunchPinned = payload.launchPinned
+        }
+        // Show the panel: Panel.open() normally just calls panelController.show().
+        root.controller.show()
+        // If already open and commands loaded, launch now. Otherwise
+        // onOpenedChanged / onLoadedReadyChanged will pick it up.
+        if (root.opened && root.loadedReady && pendingLaunchPinned >= 0) {
+            root.doPendingLaunch()
+        }
+    }
+
+    // Launch the pending pinned entry. Called when the panel is open and the
+    // command list has loaded. Only clears pendingLaunchPinned after a launch
+    // actually happens, so a retry on loadedReadyChanged still works if the
+    // list wasn't ready yet.
+    function doPendingLaunch() {
+        if (root.pendingLaunchPinned < 0) return
+        var idx = root.pendingLaunchPinned
+        var pinned = root.pinnedCommands
+        if (idx >= 0 && idx < pinned.length) {
+            root.pendingLaunchPinned = -1
+            root.launch(pinned[idx].name)
         }
     }
 
@@ -890,6 +937,8 @@ Panel {
             root.clearStatus()
             if (root.cliMissing) root.probe()
             else root.refresh()
+            // A global summon may ask to launch a pinned entry right away.
+            root.doPendingLaunch()
             return
         }
         root.clearStatus()
@@ -932,6 +981,17 @@ Panel {
                 if (dy !== 0) root.moveCursor(dy)
             }
             onActivateRequested: root.activateCursor()
+            // Alt+Shift+1..3 launch the Nth pinned entry, oldest pinned first,
+            // when the panel is already open. Alt+Shift+digits produce text
+            // characters (! @ #), which PanelKeyCatcher routes here.
+            onTextKey: function(text, modifiers) {
+                if (!(modifiers & Qt.AltModifier) || !(modifiers & Qt.ShiftModifier)) return
+                var map = { "!": 0, "@": 1, "#": 2 }
+                var index = map[text]
+                if (index === undefined) return
+                var pinned = root.pinnedCommands
+                if (index < pinned.length) root.launch(pinned[index].name)
+            }
 
             Flickable {
                 anchors.fill: parent
