@@ -16,7 +16,8 @@ import qs.Ui
  * the panel draws them as two sections with their own edit pencil. A command
  * named "Group / Label" is drawn in a collapsible Group section under its
  * Local or Shared section, with Label on the row. Names without a valid group
- * prefix go into General, the first group in each section.
+ * prefix go into General, the first group in each section. Right-clicking a
+ * command pins it in a Pinned section at the top; right-clicking again unpins it.
  *
  * The CLI starts the terminal and returns. It does not run the command
  * itself, and this panel does not either, so an interactive script is just
@@ -37,6 +38,8 @@ Panel {
      * privileges, which is why it is here too.
      */
     readonly property string homeDir: Quickshell.env("HOME") || ""
+    readonly property string settingsPath: root.homeDir + "/.config/oshelly/settings.json"
+
     readonly property var cliCandidates: [
         "/usr/local/bin/oshelly",
         root.homeDir + "/.local/bin/oshelly"
@@ -149,6 +152,35 @@ Panel {
             out.push(root.sharedCommands[sharedIndex])
         return out
     }
+    // Pinned is a second view of the same commands, not another config list.
+    // The CLI has already removed names that no longer match either file.
+    // The CLI lists commands in config order and does not say when each was
+    // pinned, so the panel keeps the pin order itself from settings.json: the
+    // first pinned name is the oldest pin. Pinned entries are drawn oldest
+    // pinned first.
+    property var pinnedOrder: []
+
+    readonly property var pinnedCommands: {
+        var out = []
+        for (var index = 0; index < root.allCommands.length; index++) {
+            var entry = root.allCommands[index]
+            if (entry && entry.pinned === true) out.push(entry)
+        }
+        // Date added, oldest pinned first: settings.json remembers the order
+        // commands were pinned in. Keep that order; anything pinned but missing
+        // from it (should not happen) stays at the end in config order.
+        var order = root.pinnedOrder
+        if (order && order.length > 0) {
+            out.sort(function(a, b) {
+                var ai = order.indexOf(String(a.name))
+                var bi = order.indexOf(String(b.name))
+                if (ai < 0) ai = order.length
+                if (bi < 0) bi = order.length
+                return ai - bi
+            })
+        }
+        return out
+    }
 
     // -- collapsible groups
     /*
@@ -228,7 +260,6 @@ Panel {
         }
 
         var rows = []
-        var counter = 0
         for (var rowIndex = 0; rowIndex < orderedBlocks.length; rowIndex++) {
             var item = orderedBlocks[rowIndex]
             var folded = collapsed && collapsed[item.key] === true
@@ -243,7 +274,7 @@ Panel {
             for (var commandIndex = 0; commandIndex < item.commands.length; commandIndex++) {
                 rows.push({
                     kind: "command",
-                    key: "command-" + section + "-" + counter++,
+                    key: "command-" + section + "-" + String(item.commands[commandIndex].name),
                     entry: item.commands[commandIndex],
                     indented: true
                 })
@@ -260,21 +291,37 @@ Panel {
         var collapsed = root.collapsedGroups
         return root.sectionRows("shared", root.sharedCommands, collapsed)
     }
+    readonly property var pinnedRows: {
+        var rows = []
+        for (var index = 0; index < root.pinnedCommands.length; index++) {
+            rows.push({
+                kind: "command",
+                key: "pinned-" + String(root.pinnedCommands[index].name),
+                entry: root.pinnedCommands[index],
+                indented: false,
+                // Unlike the original group row, Pinned shows the full name
+                // so commands with the same short label stay distinguishable.
+                showFullName: true
+            })
+        }
+        return rows
+    }
 
     // The arrow keys walk only what is on screen, so a collapsed group is
-    // skipped until its header is opened.
-    readonly property var visibleCommands: {
-        var rows = root.localRows.concat(root.sharedRows)
+    // skipped until its header is opened. Keep the row objects rather than just
+    // names: a pinned command also occurs in its original Local/Shared group.
+    readonly property var visibleRows: {
+        var rows = root.pinnedRows.concat(root.localRows).concat(root.sharedRows)
         var out = []
         for (var index = 0; index < rows.length; index++) {
-            if (rows[index].kind === "command") out.push(rows[index].entry)
+            if (rows[index].kind === "command") out.push(rows[index])
         }
         return out
     }
 
-    onVisibleCommandsChanged: {
-        if (root.cursor >= root.visibleCommands.length)
-            root.cursor = Math.max(0, root.visibleCommands.length - 1)
+    onVisibleRowsChanged: {
+        if (root.cursor >= root.visibleRows.length)
+            root.cursor = Math.max(0, root.visibleRows.length - 1)
     }
 
     function toggleGroup(key) {
@@ -325,13 +372,20 @@ Panel {
             // A read already in flight finishes rather than being restarted.
             // Starting a second one would throw away the JSON being read.
             root.settingsAgain = true
-            return
+        } else {
+            settingsProcess.buffer = ""
+            settingsProcess.failure = ""
+            settingsProcess.command = [root.cliPath, "list", "--json"]
+            settingsProcess.running = true
+            settingsTimeout.restart()
         }
-        settingsProcess.buffer = ""
-        settingsProcess.failure = ""
-        settingsProcess.command = [root.cliPath, "list", "--json"]
-        settingsProcess.running = true
-        settingsTimeout.restart()
+        // Read the pinned order too, independent of the command list, so Pinned
+        // shows oldest pinned first even while the command list is loading.
+        if (!pinnedOrderProcess.running) {
+            pinnedOrderProcess.buffer = ""
+            pinnedOrderProcess.failure = ""
+            pinnedOrderProcess.running = true
+        }
     }
 
     property bool settingsAgain: false
@@ -397,8 +451,48 @@ Panel {
                 root.statusDetail = ""
                 root.statusText = "Run a command"
             }
-            if (root.cursor >= root.visibleCommands.length)
-                root.cursor = Math.max(0, root.visibleCommands.length - 1)
+            if (root.cursor >= root.visibleRows.length)
+                root.cursor = Math.max(0, root.visibleRows.length - 1)
+        }
+    }
+
+    // -- pinned order: oldest pinned first
+    /*
+     * settings.json remembers the order commands were pinned in. The panel
+     * reads it here so Pinned shows oldest pinned first instead of config
+     * order. This is independent of the command list, so the two reads can
+     * be in flight at the same time.
+     */
+    Process {
+        id: pinnedOrderProcess
+        running: false
+        property string buffer: ""
+        property string failure: ""
+
+        stdout: SplitParser {
+            splitMarker: ""
+            onRead: function(chunk) {
+                if (pinnedOrderProcess.buffer.length <= root.outputLimit)
+                    pinnedOrderProcess.buffer += chunk
+            }
+        }
+        stderr: SplitParser {
+            onRead: function(line) { pinnedOrderProcess.failure = line }
+        }
+        command: ["/usr/bin/cat", root.settingsPath]
+
+        onExited: function(code) {
+            var text = pinnedOrderProcess.buffer
+            pinnedOrderProcess.buffer = ""
+            var order = null
+            if (code === 0) {
+                try { order = JSON.parse(String(text).trim() || "null") } catch (e) { order = null }
+            }
+            if (!order || !Array.isArray(order.pinned)) {
+                root.pinnedOrder = []
+                return
+            }
+            root.pinnedOrder = order.pinned
         }
     }
 
@@ -480,6 +574,27 @@ Panel {
             [root.cliPath, "set", "close", entry.name, on ? "on" : "off"])
     }
 
+    function applyPinLocally(name, pinned) {
+        if (!root.loaded || !root.loaded.commands) return
+        var next = JSON.parse(JSON.stringify(root.loaded))
+        for (var index = 0; index < next.commands.length; index++) {
+            if (next.commands[index].name === name) next.commands[index].pinned = pinned
+        }
+        root.loaded = next
+    }
+
+    // Right-click is the pin toggle. The optimistic update makes the first pin
+    // appear immediately; a failed write restores the previous state below.
+    function togglePin(entry) {
+        if (root.cliPath === "" || actionProcess.running) return
+        var on = entry.pinned !== true
+        root.pendingValue = on ? "on" : "off"
+        root.applyPinLocally(entry.name, on)
+        root.beginAction("pin", entry.name,
+            on ? "Pinning " + root.plain(entry.name, 60) : "Unpinning " + root.plain(entry.name, 60),
+            [root.cliPath, "set", "pinned", entry.name, on ? "on" : "off"])
+    }
+
     /*
      * The pencil on each section header, and the same division of work as
      * `run`: the CLI knows where that section's config is and how to ask the
@@ -513,7 +628,11 @@ Panel {
             if (root.actionTimedOut) {
                 root.actionTimedOut = false
                 root.statusIsError = true
-                if (root.pendingAction === "close") {
+                if (root.pendingAction === "pin") {
+                    root.applyPinLocally(root.pendingName, root.pendingValue !== "on")
+                    root.statusText = "Could not change Pinned"
+                    root.statusDetail = "The setting was not saved. Run `oshelly doctor` in a terminal."
+                } else if (root.pendingAction === "close") {
                     root.applyCloseLocally(root.pendingName, root.pendingValue !== "on")
                     root.statusText = "Could not change Close after run"
                     root.statusDetail = "The setting was not saved. Run `oshelly doctor` in a terminal."
@@ -527,6 +646,13 @@ Panel {
             }
             if (code === 0) {
                 root.statusIsError = false
+                if (root.pendingAction === "pin") {
+                    root.statusText = (root.pendingValue === "on" ? "Pinned " : "Unpinned ")
+                        + root.plain(root.pendingName, 40)
+                    // Unlike run and edit, pinning leaves the panel open so the
+                    // new top section can be used immediately.
+                    return
+                }
                 if (root.pendingAction === "close") {
                     root.statusText = (root.pendingValue === "on"
                         ? "Close after run: on for "
@@ -544,7 +670,10 @@ Panel {
                 return
             }
             root.statusIsError = true
-            if (root.pendingAction === "close") {
+            if (root.pendingAction === "pin") {
+                root.applyPinLocally(root.pendingName, root.pendingValue !== "on")
+                root.statusText = "Could not change Pinned"
+            } else if (root.pendingAction === "close") {
                 root.applyCloseLocally(root.pendingName, root.pendingValue !== "on")
                 root.statusText = "Could not change Close after run"
             } else if (root.pendingAction === "edit") {
@@ -576,7 +705,7 @@ Panel {
             required property var modelData
             readonly property bool isGroup: rowRoot.modelData.kind === "group"
             readonly property var entry: rowRoot.isGroup
-                ? ({ name: "", command: "", close: false, detached: false })
+                ? ({ name: "", command: "", close: false, detached: false, pinned: false })
                 : rowRoot.modelData.entry
 
             width: parent.width
@@ -602,10 +731,13 @@ Panel {
                     enabled: !actionProcess.running
                     // A click is the ordinary use; the cursor is what makes the
                     // same row reachable by arrow keys once the panel has focus.
-                    selected: root.isCursorOn(rowRoot.entry.name)
-                    text: root.entryLabel(rowRoot.entry)
+                    selected: root.isCursorOn(rowRoot.modelData)
+                    text: rowRoot.modelData.showFullName === true
+                        ? String(rowRoot.entry.name)
+                        : root.entryLabel(rowRoot.entry)
                     tooltipText: root.commandHint(rowRoot.entry.command)
                     onClicked: root.launch(rowRoot.entry.name)
+                    onRightClicked: root.togglePin(rowRoot.entry)
                 }
 
                 /*
@@ -665,19 +797,19 @@ Panel {
 
     // -- keyboard
     function moveCursor(dy) {
-        if (root.visibleCommands.length === 0) return
-        root.cursor = (root.cursor + dy + root.visibleCommands.length) % root.visibleCommands.length
+        if (root.visibleRows.length === 0) return
+        root.cursor = (root.cursor + dy + root.visibleRows.length) % root.visibleRows.length
     }
 
-    function isCursorOn(name) {
-        if (root.cursor < 0 || root.cursor >= root.visibleCommands.length) return false
-        return root.visibleCommands[root.cursor].name === name
+    function isCursorOn(row) {
+        if (root.cursor < 0 || root.cursor >= root.visibleRows.length) return false
+        return root.visibleRows[root.cursor].key === row.key
     }
 
     function activateCursor() {
-        if (root.visibleCommands.length === 0) return
-        if (root.cursor < 0 || root.cursor >= root.visibleCommands.length) return
-        root.launch(root.visibleCommands[root.cursor].name)
+        if (root.visibleRows.length === 0) return
+        if (root.cursor < 0 || root.cursor >= root.visibleRows.length) return
+        root.launch(root.visibleRows[root.cursor].entry.name)
     }
 
     // -- untrusted text
@@ -849,6 +981,32 @@ Panel {
 
                     PanelSeparator { foreground: Color.foreground }
 
+                    // -- Pinned section: only exists after the first right-click
+                    Column {
+                        width: parent.width
+                        spacing: Style.space(6)
+                        visible: root.pinnedCommands.length > 0
+
+                        Item {
+                            width: parent.width
+                            height: Style.space(30)
+
+                            PanelSectionHeader {
+                                anchors.fill: parent
+                                text: "Pinned"
+                                foreground: Color.foreground
+                                fontFamily: Style.font.family
+                                fontSize: Style.font.subtitle
+                                font.bold: true
+                            }
+                        }
+
+                        Repeater {
+                            model: root.pinnedRows
+                            delegate: sectionRowDelegate
+                        }
+                    }
+
                     // -- Local section
                     Column {
                         width: parent.width
@@ -970,6 +1128,7 @@ Panel {
                         width: parent.width
                         visible: root.commands.length > 0 && !root.statusIsError
                         text: "Click a command, or use the arrow keys and Enter. "
+                            + "Right-click a command to pin or unpin it. "
                             + "Click a group header to fold or unfold its commands. "
                             + "The power button closes the terminal after a command; "
                             + "a window icon marks an AppImage, which opens no terminal."

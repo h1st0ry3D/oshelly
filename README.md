@@ -3,9 +3,10 @@
 Run your shell commands from the Omarchy bar, in your terminal.
 
 Click the terminal icon, click a name, and the command opens in the default
-terminal. The panel has two sections: **Local** reads
-`~/.config/oshelly/oshelly.conf`, and **Shared** reads `oshelly.shared.conf` next to
-it for scripts you copy to other machines:
+terminal. The panel has **Local** and **Shared** sections, plus an optional
+**Pinned** section at the top: **Local** reads `~/.config/oshelly/oshelly.conf`,
+and **Shared** reads `oshelly.shared.conf` next to it for scripts you copy to
+other machines:
 
 ```sh
 # ~/.config/oshelly/oshelly.conf (Local)
@@ -165,8 +166,15 @@ The arrow keys move the highlighted row and Enter launches it. Escape closes
 the panel. The panel opens on a clean status line and picks up an edit to the
 config the next time it is opened.
 
-Each section header has a pencil button that opens that section's file in
-your default editor: the **Local** pencil edits `oshelly.conf`, and the
+Right-click a command to pin it. The first pin makes the **Pinned** section
+appear at the top; pinned commands also stay in their original Local or Shared
+group. Pinned rows show the full config name, including the Group (for example,
+`Strata / Stop`), so they are unambiguous. Right-click a command in **Pinned** to
+remove it from that section. If a pinned command is renamed or deleted, its old
+pin is removed automatically when the panel reads the config.
+
+Each **Local** and **Shared** section header has a pencil button that opens
+that section's file in your default editor: the **Local** pencil edits `oshelly.conf`, and the
 **Shared** pencil edits `oshelly.shared.conf`. On Omarchy the editor is
 `omarchy-launch-config-editor`, which opens a terminal for a TUI editor and a
 window for a GUI one. The panel closes once the editor has been started; if
@@ -290,8 +298,8 @@ Fix the line and reopen the panel; no restart is needed.
 
 - The panel runs one program and owns none of the behaviour. It reads a list
   with `list --json`, draws its Local and Shared sections from each command's
-  `section`, and sends a name with `run`, a setting with `set close`, or an
-  editor request with `edit local` / `edit shared`. The config parser and the
+  `section`, and sends a name with `run`, a setting with `set close` or
+  `set pinned`, or an editor request with `edit local` / `edit shared`. The config parser and the
   terminal selection live in one place, so the panel and the macOS app cannot
   drift.
 - The panel builds an argv array and runs no shell. A name with a space or a
