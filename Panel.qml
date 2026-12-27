@@ -276,7 +276,9 @@ Panel {
                     kind: "command",
                     key: "command-" + section + "-" + String(item.commands[commandIndex].name),
                     entry: item.commands[commandIndex],
-                    indented: true
+                    indented: true,
+                    group: item.name,
+                    section: section
                 })
             }
         }
@@ -308,13 +310,15 @@ Panel {
     }
 
     // The arrow keys walk only what is on screen, so a collapsed group is
-    // skipped until its header is opened. Keep the row objects rather than just
+    // skipped until its header is opened. Group headers are in the walk order
+    // too: left collapses the group a command belongs to, right expands a
+    // collapsed group the cursor is on. Keep the row objects rather than just
     // names: a pinned command also occurs in its original Local/Shared group.
     readonly property var visibleRows: {
         var rows = root.pinnedRows.concat(root.localRows).concat(root.sharedRows)
         var out = []
         for (var index = 0; index < rows.length; index++) {
-            if (rows[index].kind === "command") out.push(rows[index])
+            if (rows[index].kind === "command" || rows[index].kind === "group") out.push(rows[index])
         }
         return out
     }
@@ -330,6 +334,38 @@ Panel {
             next[existing] = root.collapsedGroups[existing]
         next[key] = !next[key]
         root.collapsedGroups = next
+    }
+
+    // Left arrow: collapse the group the cursor is on. If the cursor is on a
+    // command inside a group, collapse that group and select its header row.
+    // If the cursor is on an expanded group header, collapse it (cursor stays).
+    // Pinned commands (no group) are left alone.
+    function collapseGroupUnderCursor() {
+        if (root.cursor < 0 || root.cursor >= root.visibleRows.length) return
+        var row = root.visibleRows[root.cursor]
+        if (row.kind === "command" && row.group !== undefined && row.group !== null) {
+            var targetKey = root.groupKey(row.section, row.group)
+            root.toggleGroup(targetKey)
+            // Select the group header after collapsing its commands out of view.
+            for (var i = 0; i < root.visibleRows.length; i++) {
+                if (root.visibleRows[i].kind === "group" && root.visibleRows[i].key === targetKey) {
+                    root.cursor = i
+                    return
+                }
+            }
+        } else if (row.kind === "group" && row.collapsed !== true) {
+            root.toggleGroup(row.key)
+        }
+    }
+
+    // Right arrow: expand a collapsed group the cursor is on. Everything else
+    // is left alone.
+    function expandGroupUnderCursor() {
+        if (root.cursor < 0 || root.cursor >= root.visibleRows.length) return
+        var row = root.visibleRows[root.cursor]
+        if (row.kind === "group" && row.collapsed === true) {
+            root.toggleGroup(row.key)
+        }
     }
 
     readonly property string configPath: root.loaded && root.loaded.path
@@ -823,7 +859,9 @@ Panel {
                 id: groupButton
                 visible: rowRoot.isGroup
                 anchors.fill: parent
-                bordered: false
+                // Show a border around a selected group header so the cursor
+                // position is visible on collapsed groups too.
+                bordered: rowRoot.isGroup && root.isCursorOn(rowRoot.modelData)
                 leftAlign: true
                 fontSize: Style.font.bodySmall
                 // U+F054 is fa-chevron-right, U+F078 is fa-chevron-down.
@@ -856,7 +894,12 @@ Panel {
     function activateCursor() {
         if (root.visibleRows.length === 0) return
         if (root.cursor < 0 || root.cursor >= root.visibleRows.length) return
-        root.launch(root.visibleRows[root.cursor].entry.name)
+        var row = root.visibleRows[root.cursor]
+        if (row.kind === "group") {
+            root.toggleGroup(row.key)
+        } else {
+            root.launch(row.entry.name)
+        }
     }
 
     // -- untrusted text
@@ -979,6 +1022,10 @@ Panel {
             onTabRequested: function(direction) { root.switchPanel(direction) }
             onMoveRequested: function(dx, dy) {
                 if (dy !== 0) root.moveCursor(dy)
+                if (dx !== 0) {
+                    if (dx < 0) root.collapseGroupUnderCursor()
+                    else root.expandGroupUnderCursor()
+                }
             }
             onActivateRequested: root.activateCursor()
             // Alt+Shift+1..3 launch the Nth pinned entry, oldest pinned first,
