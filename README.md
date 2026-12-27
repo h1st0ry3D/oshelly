@@ -3,15 +3,26 @@
 Run your shell commands from the Omarchy bar, in your terminal.
 
 Click the terminal icon, click a name, and the command opens in the default
-terminal. The list is a small text file you already know how to edit:
+terminal. The panel has two sections: **Local** reads
+`~/.config/oshelly/oshelly.conf`, and **Shared** reads `oshelly.shared.conf` next to
+it for scripts you copy to other machines:
 
 ```sh
-# ~/.config/oshelly/oshelly.conf
+# ~/.config/oshelly/oshelly.conf (Local)
 
 Restart audio: systemctl --user restart pipewire wireplumber
 Update system: omarchy update
 Tail the journal: journalctl -f
 ```
+
+```sh
+# ~/.config/oshelly/oshelly.shared.conf (Shared)
+
+Deploy: ~/bin/deploy
+Tail remote logs: ssh server journalctl -f
+```
+
+Both files use the same format. A name has to be unique across both files.
 
 ![the panel](preview.png)
 
@@ -60,6 +71,10 @@ Screenshot: grim -g "$(slurp)" - | wl-copy
 Update: omarchy update
 ```
 
+For commands you share between machines, put them in
+`~/.config/oshelly/oshelly.shared.conf` instead. The panel's **Shared** section reads
+that file alongside the Local section; each file has its own pencil button.
+
 ### 3. The plugin
 
 It is not in the Omarchy marketplace yet. Clone it and link it in:
@@ -89,8 +104,8 @@ oshelly doctor
 oshelly list
 ```
 
-`doctor` prints the config path, the number of commands and which terminal and
-editor were chosen. Then open the panel and click one.
+`doctor` prints both config paths, the number of commands and which terminal
+and editor were chosen. Then open the panel and click one.
 
 ### Updating
 
@@ -121,8 +136,9 @@ rm ~/.config/omarchy/plugins/h1st0ry3d.oshelly
 omarchy restart shell
 ```
 
-Your commands live in `~/.config/oshelly/oshelly.conf`, not in the plugin, so
-they survive. Delete that file too if you want them gone.
+Your commands live in `~/.config/oshelly/oshelly.conf` and
+`~/.config/oshelly/oshelly.shared.conf`, not in the plugin, so they survive. Delete
+those files too if you want them gone.
 
 ## Use
 
@@ -133,11 +149,12 @@ The arrow keys move the highlighted row and Enter launches it. Escape closes
 the panel. The panel opens on a clean status line and picks up an edit to the
 config the next time it is opened.
 
-The **Edit** button in the header opens the config in your default editor. On
-Omarchy that is `omarchy-launch-config-editor`, which opens a terminal for a
-TUI editor and a window for a GUI one. The panel closes once the editor has
-been started; if the config does not exist yet, the CLI creates it with a
-commented header first.
+Each section header has a pencil button that opens that section's file in
+your default editor: the **Local** pencil edits `oshelly.conf`, and the
+**Shared** pencil edits `oshelly.shared.conf`. On Omarchy the editor is
+`omarchy-launch-config-editor`, which opens a terminal for a TUI editor and a
+window for a GUI one. The panel closes once the editor has been started; if
+the file does not exist yet, the CLI creates it with a commented header first.
 
 The terminal stays open when the command finishes, showing its exit status and
 an interactive shell. A failed script has to stay on screen long enough to read
@@ -199,7 +216,7 @@ the setting exists to choose the terminal.
 
 ### Which editor
 
-The Edit button asks the CLI, which uses:
+The section pencils ask the CLI, which uses:
 
 1. `OSHELLY_EDITOR`, if set.
 2. `omarchy-launch-config-editor`, which reads Omarchy's default editor and
@@ -240,7 +257,7 @@ uses `omarchy-launch-terminal`, which starts the terminal in the active
 terminal's directory when it can, and in `$HOME` otherwise. Other terminals use
 their own default. Use absolute paths in the config when it matters.
 
-### The Edit button does nothing
+### A pencil button does nothing
 
 The panel shows the reason in red. Run `oshelly doctor` in a terminal; it
 prints the editor it would use. If that is not the one you want, set
@@ -256,9 +273,11 @@ Fix the line and reopen the panel; no restart is needed.
 ## Design notes
 
 - The panel runs one program and owns none of the behaviour. It reads a list
-  with `list --json`, draws it, and sends a name with `run` or a setting with
-  `set close`. The config parser and the terminal selection live in one place,
-  so the panel and the macOS app cannot drift.
+  with `list --json`, draws its Local and Shared sections from each command's
+  `section`, and sends a name with `run`, a setting with `set close`, or an
+  editor request with `edit local` / `edit shared`. The config parser and the
+  terminal selection live in one place, so the panel and the macOS app cannot
+  drift.
 - The panel builds an argv array and runs no shell. A name with a space or a
   quote cannot become a second command on the way to the CLI.
 - The panel inherits the session environment. That is the opposite of the

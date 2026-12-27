@@ -8,10 +8,12 @@ import qs.Ui
 /*
  * Oshelly: run one of your shell commands from the bar.
  *
- * The panel does not read the config. It asks oshelly for the list with
+ * The panel does not read the configs. It asks oshelly for the list with
  * `list --json`, and clicking a name asks oshelly to launch it with `run`.
  * That keeps one parser and one idea of what a name means, and it means this
- * file has no opinion about terminals or about the config syntax.
+ * file has no opinion about terminals or about the config syntax. The CLI
+ * marks each command as local (oshelly.conf) or shared (oshelly.shared.conf), and
+ * the panel draws them as two sections with their own edit pencil.
  *
  * The CLI starts the terminal and returns. It does not run the command
  * itself, and this panel does not either, so an interactive script is just
@@ -115,11 +117,40 @@ Panel {
     property var loaded: null
     property bool loadedReady: false
     property bool configError: false
-    readonly property var commands: root.loadedReady && root.loaded && root.loaded.commands
+    readonly property var allCommands: root.loadedReady && root.loaded && root.loaded.commands
         ? root.loaded.commands : []
+
+    // The CLI marks each command with the file it came from. Keeping the two
+    // lists apart lets the panel draw the Local and Shared sections while the
+    // flat `commands` list still drives the keyboard cursor across both.
+    readonly property var localCommands: {
+        var out = []
+        for (var index = 0; index < root.allCommands.length; index++) {
+            var entry = root.allCommands[index]
+            if (entry && entry.section !== "shared") out.push(entry)
+        }
+        return out
+    }
+    readonly property var sharedCommands: {
+        var out = []
+        for (var index = 0; index < root.allCommands.length; index++) {
+            var entry = root.allCommands[index]
+            if (entry && entry.section === "shared") out.push(entry)
+        }
+        return out
+    }
+    readonly property var commands: {
+        var out = []
+        for (var index = 0; index < root.localCommands.length; index++) out.push(root.localCommands[index])
+        for (var sharedIndex = 0; sharedIndex < root.sharedCommands.length; sharedIndex++)
+            out.push(root.sharedCommands[sharedIndex])
+        return out
+    }
 
     readonly property string configPath: root.loaded && root.loaded.path
         ? root.loaded.path : "~/.config/oshelly/oshelly.conf"
+    readonly property string sharedConfigPath: root.loaded && root.loaded.sharedPath
+        ? root.loaded.sharedPath : "~/.config/oshelly/oshelly.shared.conf"
 
     // -- status
     property bool statusIsError: false
@@ -254,6 +285,7 @@ Panel {
     property string pendingAction: ""
     property string pendingName: ""
     property string pendingValue: ""
+    property string pendingSection: "local"
     property bool actionTimedOut: false
 
     function beginAction(kind, name, status, command) {
@@ -311,14 +343,17 @@ Panel {
     }
 
     /*
-     * The header button's action, and the same division of work as `run`: the
-     * CLI knows where the config is and how to ask the desktop for its editor,
-     * so a panel in the bar and a menu bar app cannot disagree about which file
-     * opens or which editor opens it.
+     * The pencil on each section header, and the same division of work as
+     * `run`: the CLI knows where that section's config is and how to ask the
+     * desktop for its editor, so a panel in the bar and a menu bar app cannot
+     * disagree about which file opens or which editor opens it.
      */
-    function editConfig() {
+    function editConfig(section) {
         if (root.cliPath === "" || actionProcess.running) return
-        root.beginAction("edit", "", "Opening the config...", [root.cliPath, "edit"])
+        var which = section === "shared" ? "shared" : "local"
+        root.pendingSection = which
+        root.beginAction("edit", "", "Opening the " + which + " config...",
+            [root.cliPath, "edit", which])
     }
 
     Process {
@@ -347,7 +382,7 @@ Panel {
                 } else {
                     root.statusText = "oshelly did not answer."
                     root.statusDetail = root.pendingAction === "edit"
-                        ? "The config was not opened. Run `oshelly doctor` in a terminal."
+                        ? "The " + root.pendingSection + " config was not opened. Run `oshelly doctor` in a terminal."
                         : "The command was not launched. Run `oshelly doctor` in a terminal."
                 }
                 return
@@ -361,7 +396,7 @@ Panel {
                     return
                 }
                 if (root.pendingAction === "edit") {
-                    root.statusText = "Editing the config"
+                    root.statusText = "Editing the " + root.pendingSection + " config"
                 } else {
                     root.statusText = "Launched " + root.plain(root.pendingName, 60)
                 }
@@ -375,7 +410,7 @@ Panel {
                 root.applyCloseLocally(root.pendingName, root.pendingValue !== "on")
                 root.statusText = "Could not change Close after run"
             } else if (root.pendingAction === "edit") {
-                root.statusText = "Could not open the config"
+                root.statusText = "Could not open the " + root.pendingSection + " config"
             } else {
                 root.statusText = "Could not run " + root.plain(root.pendingName, 60)
             }
@@ -395,10 +430,87 @@ Panel {
         }
     }
 
+    // -- one row, shared by the Local and Shared sections
+    Component {
+        id: commandRowDelegate
+        Item {
+            id: commandRow
+            required property var modelData
+
+            width: parent.width
+            height: Style.space(34)
+
+            Button {
+                id: commandButton
+                anchors.left: parent.left
+                anchors.right: closeButton.left
+                anchors.rightMargin: root.columnGap
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                bordered: true
+                enabled: !actionProcess.running
+                // A click is the ordinary use; the cursor is
+                // what makes the same row reachable by arrow
+                // keys once the panel has focus.
+                selected: root.isCursorOn(commandRow.modelData.name)
+                text: commandRow.modelData.name
+                tooltipText: root.commandHint(commandRow.modelData.command)
+                onClicked: root.launch(commandRow.modelData.name)
+            }
+
+            /*
+             * The power button is the per-command close
+             * setting. Selected means the terminal closes
+             * after this command; unselected means it stays
+             * open. It is a setting, so it writes through the
+             * CLI and does not launch anything.
+             *
+             * A row that runs without a terminal swaps the glyph
+             * for a window and disables the button, because there
+             * is no setting left for a click to change. U+F2D0 is
+             * fa-window-maximize, in the same Nerd Font range as
+             * the power glyph.
+             *
+             * It is drawn untoggled: a filled button would read
+             * as a switch that is on, and there is no switch
+             * here. The window says what the row does.
+             */
+            Button {
+                id: closeButton
+                readonly property bool detached: root.detached(commandRow.modelData)
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                width: root.closeColumnWidth
+                bordered: true
+                enabled: !actionProcess.running && !detached
+                // Only a real close setting is drawn as on. A
+                // row without a terminal is marked by its glyph.
+                selected: commandRow.modelData.close === true
+                // The fill is what makes an on button read as
+                // on at a glance; selected alone only tints the
+                // glyph.
+                active: selected
+                text: closeButton.detached ? "\uf2d0" : "\uf011"
+                tooltipText: closeButton.detached
+                    ? "AppImage: runs on its own, with no terminal"
+                    : commandRow.modelData.close === true
+                        ? "Terminal closes after this command"
+                        : "Terminal stays open after this command"
+                onClicked: root.toggleClose(commandRow.modelData)
+            }
+        }
+    }
+
     // -- keyboard
     function moveCursor(dy) {
         if (root.commands.length === 0) return
         root.cursor = (root.cursor + dy + root.commands.length) % root.commands.length
+    }
+
+    function isCursorOn(name) {
+        if (root.cursor < 0 || root.cursor >= root.commands.length) return false
+        return root.commands[root.cursor].name === name
     }
 
     function activateCursor() {
@@ -559,21 +671,6 @@ Panel {
                                 font.pixelSize: Style.font.displayLarge
                             }
                         }
-                        /*
-                         * The one control in the header. Editing the config is
-                         * the thing that has to be reachable from the panel
-                         * that said the file is empty or wrong, so it sits
-                         * on the hero rather than at the bottom of the list.
-                         */
-                        trailingControl: Component {
-                            Button {
-                                text: "Edit"
-                                bordered: true
-                                enabled: root.cliPath !== "" && !actionProcess.running
-                                tooltipText: "Edit the config in your default editor"
-                                onClicked: root.editConfig()
-                            }
-                        }
                     }
 
                     // The hero has no room for a colour cue, so the failure is
@@ -591,97 +688,121 @@ Panel {
 
                     PanelSeparator { foreground: Color.foreground }
 
-                    Repeater {
-                        model: root.commands
+                    // -- Local section
+                    Column {
+                        width: parent.width
+                        spacing: Style.space(6)
 
                         Item {
-                            id: commandRow
-                            required property var modelData
-                            required property int index
-
                             width: parent.width
-                            height: Style.space(34)
+                            height: Style.space(30)
 
-                            Button {
-                                id: commandButton
+                            PanelSectionHeader {
                                 anchors.left: parent.left
-                                anchors.right: closeButton.left
+                                anchors.right: localEditButton.left
                                 anchors.rightMargin: root.columnGap
-                                anchors.top: parent.top
-                                anchors.bottom: parent.bottom
-                                bordered: true
-                                enabled: !actionProcess.running
-                                // A click is the ordinary use; the cursor is
-                                // what makes the same row reachable by arrow
-                                // keys once the panel has focus.
-                                selected: commandRow.index === root.cursor
-                                text: commandRow.modelData.name
-                                tooltipText: root.commandHint(commandRow.modelData.command)
-                                onClicked: root.launch(commandRow.modelData.name)
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: "Local"
+                                foreground: Color.foreground
+                                fontFamily: Style.font.family
+                                fontSize: Style.font.subtitle
+                                font.bold: true
                             }
 
-                            /*
-                             * The power button is the per-command close
-                             * setting. Selected means the terminal closes
-                             * after this command; unselected means it stays
-                             * open. It is a setting, so it writes through the
-                             * CLI and does not launch anything.
-                             *
-                             * A row that runs without a terminal swaps the glyph
-                             * for a window and disables the button, because there
-                             * is no setting left for a click to change. U+F2D0 is
-                             * fa-window-maximize, in the same Nerd Font range as
-                             * the power glyph.
-                             *
-                             * It is drawn untoggled: a filled button would read
-                             * as a switch that is on, and there is no switch
-                             * here. The window says what the row does.
-                             */
                             Button {
-                                id: closeButton
-                                readonly property bool detached: root.detached(commandRow.modelData)
+                                id: localEditButton
                                 anchors.right: parent.right
                                 anchors.top: parent.top
                                 anchors.bottom: parent.bottom
                                 width: root.closeColumnWidth
                                 bordered: true
-                                enabled: !actionProcess.running && !detached
-                                // Only a real close setting is drawn as on. A
-                                // row without a terminal is marked by its glyph.
-                                selected: commandRow.modelData.close === true
-                                // The fill is what makes an on button read as
-                                // on at a glance; selected alone only tints the
-                                // glyph.
-                                active: selected
-                                text: closeButton.detached ? "\uf2d0" : "\uf011"
-                                tooltipText: closeButton.detached
-                                    ? "AppImage: runs on its own, with no terminal"
-                                    : commandRow.modelData.close === true
-                                        ? "Terminal closes after this command"
-                                        : "Terminal stays open after this command"
-                                onClicked: root.toggleClose(commandRow.modelData)
+                                enabled: root.cliPath !== "" && !actionProcess.running
+                                // U+F040 is fa-pencil in the bar font.
+                                text: "\uf040"
+                                tooltipText: "Edit the local config in your default editor"
+                                onClicked: root.editConfig("local")
                             }
+                        }
+
+                        Repeater {
+                            model: root.localCommands
+                            delegate: commandRowDelegate
+                        }
+
+                        /*
+                         * The empty state is the one place the config syntax
+                         * is worth repeating. It names the actual path,
+                         * because a panel that says "no commands configured"
+                         * without saying where leaves the next step to be
+                         * guessed.
+                         */
+                        Text {
+                            width: parent.width
+                            visible: root.loadedReady && !root.configError && root.localCommands.length === 0
+                            text: "No commands configured yet.\n\n"
+                                + "Add one per line to " + root.configPath + ":\n"
+                                + "    Restart audio: systemctl --user restart pipewire\n\n"
+                                + "Then open this panel again."
+                            textFormat: Text.PlainText
+                            color: Util.alpha(Color.foreground, 0.7)
+                            font.family: Style.font.family
+                            font.pixelSize: Style.font.caption
+                            wrapMode: Text.WordWrap
                         }
                     }
 
-                    /*
-                     * The empty state is the one place the config syntax is
-                     * worth repeating. It names the actual path, because a
-                     * panel that says "no commands configured" without saying
-                     * where is a panel that leaves the next step to be guessed.
-                     */
-                    Text {
+                    // -- Shared section
+                    Column {
                         width: parent.width
-                        visible: root.loadedReady && !root.configError && root.commands.length === 0
-                        text: "No commands configured yet.\n\n"
-                            + "Add one per line to " + root.configPath + ":\n"
-                            + "    Restart audio: systemctl --user restart pipewire\n\n"
-                            + "Then open this panel again."
-                        textFormat: Text.PlainText
-                        color: Util.alpha(Color.foreground, 0.7)
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.caption
-                        wrapMode: Text.WordWrap
+                        spacing: Style.space(6)
+
+                        Item {
+                            width: parent.width
+                            height: Style.space(30)
+
+                            PanelSectionHeader {
+                                anchors.left: parent.left
+                                anchors.right: sharedEditButton.left
+                                anchors.rightMargin: root.columnGap
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: "Shared"
+                                foreground: Color.foreground
+                                fontFamily: Style.font.family
+                                fontSize: Style.font.subtitle
+                                font.bold: true
+                            }
+
+                            Button {
+                                id: sharedEditButton
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                anchors.bottom: parent.bottom
+                                width: root.closeColumnWidth
+                                bordered: true
+                                enabled: root.cliPath !== "" && !actionProcess.running
+                                text: "\uf040"
+                                tooltipText: "Edit the shared config in your default editor"
+                                onClicked: root.editConfig("shared")
+                            }
+                        }
+
+                        Repeater {
+                            model: root.sharedCommands
+                            delegate: commandRowDelegate
+                        }
+
+                        Text {
+                            width: parent.width
+                            visible: root.loadedReady && !root.configError && root.sharedCommands.length === 0
+                            text: "No shared commands yet.\n\n"
+                                + "Add commands to " + root.sharedConfigPath
+                                + " to keep scripts in sync across machines."
+                            textFormat: Text.PlainText
+                            color: Util.alpha(Color.foreground, 0.7)
+                            font.family: Style.font.family
+                            font.pixelSize: Style.font.caption
+                            wrapMode: Text.WordWrap
+                        }
                     }
 
                     Text {
