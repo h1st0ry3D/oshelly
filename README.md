@@ -86,6 +86,11 @@ The panel shows the **Strata** header with **Start Engine** and **Stop Engine**
 inside it. Click the header to fold or unfold the group; the full names still
 identify the commands for `oshelly run` and `oshelly set close`.
 
+Commands without a group prefix, such as `Run Command`, go into **General**.
+**General** is the first group in both **Local** and **Shared**, with a separate
+collapsible group for each section, so `Run Command` appears as
+**General > Run Command**.
+
 ### 3. The plugin
 
 It is not in the Omarchy marketplace yet. Clone it and link it in:

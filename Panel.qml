@@ -15,7 +15,8 @@ import qs.Ui
  * marks each command as local (oshelly.conf) or shared (oshelly.shared.conf), and
  * the panel draws them as two sections with their own edit pencil. A command
  * named "Group / Label" is drawn in a collapsible Group section under its
- * Local or Shared section, with Label on the row.
+ * Local or Shared section, with Label on the row. Names without a valid group
+ * prefix go into General, the first group in each section.
  *
  * The CLI starts the terminal and returns. It does not run the command
  * itself, and this panel does not either, so an interactive script is just
@@ -155,22 +156,24 @@ Panel {
      * "Strata" and draws as "Start Engine" inside it. The CLI splits the name
      * and sends group and label, so the panel uses the same rule everywhere.
      * The fallback keeps a group working with an older CLI that sent only the
-     * full name.
+     * full name. Commands without a prefix use General, and each Local/Shared
+     * section gets its own General block.
      */
     property var collapsedGroups: ({})
 
     function splitName(name) {
         var text = String(name === undefined || name === null ? "" : name).trim()
         var at = text.indexOf("/")
-        if (at < 0) return { group: "", label: text }
+        if (at < 0) return { group: "General", label: text }
         var group = text.slice(0, at).trim()
         var label = text.slice(at + 1).trim()
-        if (group === "" || label === "") return { group: "", label: text }
+        if (group === "" || label === "") return { group: "General", label: text }
         return { group: group, label: label }
     }
 
     function entryGroup(entry) {
-        if (entry && entry.group !== undefined && entry.group !== null)
+        if (entry && entry.group !== undefined && entry.group !== null
+                && String(entry.group) !== "")
             return String(entry.group)
         return root.splitName(entry ? entry.name : "").group
     }
@@ -191,13 +194,10 @@ Panel {
         for (var index = 0; index < entries.length; index++) {
             var entry = entries[index]
             var group = root.entryGroup(entry)
-            if (group === "") {
-                blocks.push({ kind: "command", entry: entry })
-                continue
-            }
+            if (group === "") group = "General"
             var block = null
             for (var blockIndex = 0; blockIndex < blocks.length; blockIndex++) {
-                if (blocks[blockIndex].kind === "group" && blocks[blockIndex].name === group) {
+                if (blocks[blockIndex].name === group) {
                     block = blocks[blockIndex]
                     break
                 }
@@ -214,19 +214,23 @@ Panel {
             block.commands.push(entry)
         }
 
+        // General is a fallback group, not merely the first group encountered
+        // in the file. Put it before every explicitly named group, while
+        // preserving the order of the named groups themselves.
+        var orderedBlocks = []
+        for (var generalIndex = 0; generalIndex < blocks.length; generalIndex++) {
+            if (blocks[generalIndex].name === "General")
+                orderedBlocks.push(blocks[generalIndex])
+        }
+        for (var otherIndex = 0; otherIndex < blocks.length; otherIndex++) {
+            if (blocks[otherIndex].name !== "General")
+                orderedBlocks.push(blocks[otherIndex])
+        }
+
         var rows = []
         var counter = 0
-        for (var blockIndex = 0; blockIndex < blocks.length; blockIndex++) {
-            var item = blocks[blockIndex]
-            if (item.kind === "command") {
-                rows.push({
-                    kind: "command",
-                    key: "command-" + section + "-" + counter++,
-                    entry: item.entry,
-                    indented: false
-                })
-                continue
-            }
+        for (var rowIndex = 0; rowIndex < orderedBlocks.length; rowIndex++) {
+            var item = orderedBlocks[rowIndex]
             var folded = collapsed && collapsed[item.key] === true
             rows.push({
                 kind: "group",
