@@ -516,7 +516,7 @@ Panel {
         open: root.opened
         focusTarget: keyCatcher
         contentWidth: dropdown.fittedContentWidth(Style.space(320))
-        contentHeight: dropdown.fittedContentHeight(col.implicitHeight, Style.space(360))
+        contentHeight: dropdown.fittedContentHeight(col.implicitHeight)
 
         PanelKeyCatcher {
             id: keyCatcher
